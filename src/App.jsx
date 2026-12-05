@@ -1,15 +1,18 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import {
   ArrowDownUp, ArrowLeft, ArrowUpRight, BadgeCheck, Boxes, CarFront, Check, ChevronDown, CircleAlert,
-  Clock3, Copy, DoorOpen, Filter, Gauge, ImagePlus, LogIn, Package, Pencil, Phone, Plus, Search,
-  Settings2, ShieldCheck, ShoppingBag, SlidersHorizontal, Sparkles, Trash2, TrendingDown, Truck, X, Wrench,
+  Clock3, Copy, DoorOpen, Download, FileSpreadsheet, Filter, Gauge, ImagePlus, Info,
+  LogIn, MapPin, MessageCircle, Package, Pencil, Phone, Plus, RefreshCw, Search, Send, Settings2,
+  ShieldCheck, ShoppingBag, SlidersHorizontal, Sparkles, Trash2, TrendingDown, Truck, X, Wrench,
 } from 'lucide-react'
-import { isSupabaseConfigured, supabase } from './lib/supabase'
+import { checkSupabaseConnection, isSupabaseConfigured, supabase, supabaseConfigError } from './lib/supabase'
+import { buildManagerCsvExports, downloadManagerCsv } from './lib/managerCsv'
 
 const DEFAULT_SETTINGS = { base_currency: 'SAR', sar_to_yer_rate: 140, whatsapp_number: '967718008966' }
 const CATEGORIES = ['الكل', 'وصل حديثاً', 'ميكانيك', 'كهرباء', 'بودي', 'زيوت وفلاتر', 'عفشة وتعليق']
 const MAKES = ['الكل', 'لكزس', 'تويوتا', 'نيسان', 'إيسوزو', 'ميتسوبيشي', 'هيونداي', 'كيا', 'أخرى']
 const LOCAL_STORAGE_KEY = 'abu-najm-auto-parts-preview'
+const ROUTE_PAGES = new Set(['home', 'catalog', 'request', 'about', 'admin'])
 const DEFAULT_PARTS = [
   { id: 'demo-1', name: 'فلتر زيت أصلي', part_number: '90915-YZZD3', category: 'زيوت وفلاتر', manufacturer: 'تويوتا', car_model: 'كورولا / كامري', condition: 'جديد أصلي', price: 42, cost_price: 28, stock_qty: 18, min_stock_alert: 5, is_new_arrival: true },
   { id: 'demo-2', name: 'فحمات فرامل أمامية', part_number: '04465-33471', category: 'عفشة وتعليق', manufacturer: 'لكزس', car_model: 'ES 350 — 2016-2021', condition: 'جديد أصلي', price: 185, cost_price: 120, stock_qty: 7, min_stock_alert: 3, is_new_arrival: true },
@@ -60,7 +63,7 @@ const SAMPLE_MOVEMENTS = [
 function readLocalSnapshot() {
   try {
     const stored = localStorage.getItem(LOCAL_STORAGE_KEY)
-    if (!stored) return { parts: SAMPLE_PARTS, settings: DEFAULT_SETTINGS, movements: SAMPLE_MOVEMENTS, hasSavedData: false }
+    if (!stored) return { parts: SAMPLE_PARTS, settings: DEFAULT_SETTINGS, movements: SAMPLE_MOVEMENTS, requests: [], hasSavedData: false }
     const parsed = JSON.parse(stored)
     let parts = Array.isArray(parsed.parts) ? parsed.parts : SAMPLE_PARTS
     const samplePartsById = new Map(SAMPLE_PARTS.map((part) => [part.id, part]))
@@ -80,16 +83,28 @@ function readLocalSnapshot() {
       parts,
       settings: { ...DEFAULT_SETTINGS, ...(parsed.settings || {}) },
       movements: movements.length ? movements : (hasSampleParts ? SAMPLE_MOVEMENTS : []),
+      requests: Array.isArray(parsed.requests) ? parsed.requests : [],
       hasSavedData: true,
     }
   } catch (error) {
-    return { parts: SAMPLE_PARTS, settings: DEFAULT_SETTINGS, movements: [], hasSavedData: false, error }
+    return { parts: SAMPLE_PARTS, settings: DEFAULT_SETTINGS, movements: SAMPLE_MOVEMENTS, requests: [], hasSavedData: false, error }
   }
+}
+
+function routeFromHash() {
+  const segments = window.location.hash.replace(/^#\/?/, '').split('/').filter(Boolean)
+  const page = segments[0] === 'part' ? 'part' : ROUTE_PAGES.has(segments[0]) ? segments[0] : 'home'
+  return { page, partId: segments[0] === 'part' ? decodeURIComponent(segments[1] || '') : '' }
 }
 
 function isNetworkFailure(error) {
   const message = [error?.message, error?.name, error?.cause?.message].filter(Boolean).join(' ').toLowerCase()
   return error instanceof TypeError || /failed to fetch|fetch failed|networkerror|network request failed|load failed|dns|nxdomain|enotfound|name not resolved|could not resolve|connection refused|econn|timed? ?out/.test(message)
+}
+
+function isSupabaseUnavailable(error) {
+  const message = [error?.message, error?.code, error?.details].filter(Boolean).join(' ').toLowerCase()
+  return isNetworkFailure(error) || /pgrst\d+|schema cache|relation .* does not exist|could not find the (table|function)|function .* does not exist|invalid api key|jwt expired|permission denied|row-level security|bucket .* not found/.test(message)
 }
 
 const formatPrice = (value, currency) => `${new Intl.NumberFormat('ar', { maximumFractionDigits: 0 }).format(Math.round(Number(value) || 0))} ${currency === 'SAR' ? 'ر.س' : 'ر.ي'}`
@@ -102,15 +117,23 @@ function Logo({ small = false }) {
 
 function App() {
   const [localSnapshot] = useState(readLocalSnapshot)
-  const [parts, setParts] = useState(() => isSupabaseConfigured ? [] : localSnapshot.parts)
-  const [settings, setSettings] = useState(() => isSupabaseConfigured ? DEFAULT_SETTINGS : localSnapshot.settings)
+  const [parts, setParts] = useState(localSnapshot.parts)
+  const [settings, setSettings] = useState(localSnapshot.settings)
   const [movements, setMovements] = useState(() => localSnapshot.movements)
+  const [requests, setRequests] = useState(() => localSnapshot.requests)
   const [localMode, setLocalMode] = useState(!isSupabaseConfigured)
-  const [displayCurrency, setDisplayCurrency] = useState(() => isSupabaseConfigured ? 'SAR' : localSnapshot.settings.base_currency || 'SAR')
-  const [loading, setLoading] = useState(isSupabaseConfigured)
+  const [connectionState, setConnectionState] = useState(isSupabaseConfigured ? 'checking' : 'local')
+  const [connectionReason, setConnectionReason] = useState(isSupabaseConfigured ? 'جارٍ التحقق من إعدادات Supabase…' : supabaseConfigError)
+  const [displayCurrency, setDisplayCurrency] = useState(localSnapshot.settings.base_currency || 'SAR')
+  const [loading, setLoading] = useState(false)
+  const [route, setRoute] = useState(routeFromHash)
+  const [requestDraft, setRequestDraft] = useState(null)
   const [query, setQuery] = useState('')
   const [category, setCategory] = useState('الكل')
   const [make, setMake] = useState('الكل')
+  const [modelQuery, setModelQuery] = useState('')
+  const [partNumberQuery, setPartNumberQuery] = useState('')
+  const [quality, setQuality] = useState('الكل')
   const [availability, setAvailability] = useState('الكل')
   const [adminOpen, setAdminOpen] = useState(false)
   const [session, setSession] = useState(null)
@@ -124,74 +147,148 @@ function App() {
     window.setTimeout(() => setToast(''), 3200)
   }, [])
 
-  const activateLocalMode = useCallback((restoreSavedData = false) => {
+  const activateLocalMode = useCallback((reason, restoreSavedData = false) => {
     if (restoreSavedData) {
       setParts(localSnapshot.parts)
       setSettings(localSnapshot.settings)
       setMovements(localSnapshot.movements)
-      setDisplayCurrency(localSnapshot.settings.base_currency)
+      setRequests(localSnapshot.requests)
+      setDisplayCurrency(localSnapshot.settings.base_currency || 'SAR')
     }
     setLocalMode(true)
-    notify('تعذّر الاتصال بـSupabase. تم تفعيل وضع المعاينة المحلي؛ التغييرات تحفظ في هذا المتصفح فقط.')
+    setConnectionState('local')
+    setConnectionReason(reason || 'تعذّر الاتصال بـSupabase؛ البيانات والتعديلات متاحة محلياً فقط.')
+    notify('تم تفعيل وضع المعاينة المحلي؛ التغييرات تحفظ في هذا المتصفح فقط.')
   }, [localSnapshot, notify])
 
   useEffect(() => {
     if (!localMode) return
     try {
-      localStorage.setItem(LOCAL_STORAGE_KEY, JSON.stringify({ parts, settings, movements }))
+      localStorage.setItem(LOCAL_STORAGE_KEY, JSON.stringify({ parts, settings, movements, requests }))
     } catch (error) {
       notify(`تعذر حفظ المعاينة محلياً: ${error.message}`)
     }
-  }, [localMode, parts, settings, movements, notify])
+  }, [localMode, parts, settings, movements, requests, notify])
 
-  const loadData = useCallback(async () => {
-    if (!isSupabaseConfigured || localMode) return
+  const loadData = useCallback(async (force = false) => {
+    if (!isSupabaseConfigured || (localMode && !force)) return false
     setLoading(true)
     try {
-      const [{ data: partData, error: partError }, { data: settingData, error: settingError }] = await Promise.all([
+      const [
+        { data: partData, error: partError },
+        { data: settingData, error: settingError },
+      ] = await Promise.all([
         supabase.from('parts').select('*').order('created_at', { ascending: false }),
         supabase.from('store_settings').select('*').limit(1).maybeSingle(),
       ])
-      const networkError = [partError, settingError].find(isNetworkFailure)
-      if (networkError) {
-        activateLocalMode(true)
-      } else {
-        if (partError) notify(`تعذر تحميل الأصناف: ${partError.message}`)
-        else if (partData) setParts(partData)
-        if (settingError) notify(`تعذر تحميل الإعدادات: ${settingError.message}`)
-        if (settingData) {
-          setSettings(settingData)
-          setDisplayCurrency(settingData.base_currency || 'SAR')
-        }
+      const failedRequest = [partError, settingError].find(Boolean)
+      if (failedRequest) {
+        const reason = isNetworkFailure(failedRequest)
+          ? 'تعذّر الوصول إلى Supabase بسبب الشبكة أو DNS.'
+          : /PGRST205|schema cache|relation .* does not exist|could not find the table/i.test(failedRequest.message || '')
+            ? 'جداول Supabase غير مهيأة؛ نفّذ supabase/schema.sql في SQL Editor.'
+            : `تعذّر تحميل بيانات Supabase: ${failedRequest.message}`
+        activateLocalMode(reason)
+        return false
       }
+      setParts(partData || [])
+      setSettings(settingData || DEFAULT_SETTINGS)
+      setDisplayCurrency(settingData?.base_currency || DEFAULT_SETTINGS.base_currency)
+      setConnectionState('connected')
+      setConnectionReason('الاتصال بقاعدة Supabase يعمل.')
+      setLocalMode(false)
+      return true
     } catch (error) {
-      if (isNetworkFailure(error)) activateLocalMode(true)
-      else notify(`تعذر تحميل بيانات المتجر: ${error.message}`)
+      activateLocalMode(isNetworkFailure(error)
+        ? 'تعذّر الوصول إلى Supabase بسبب الشبكة أو DNS.'
+        : `تعذّر تحميل بيانات Supabase: ${error.message}`)
+      return false
     } finally {
       setLoading(false)
     }
   }, [activateLocalMode, localMode, notify])
 
   useEffect(() => {
-    loadData()
-    if (!isSupabaseConfigured || localMode) return undefined
-    supabase.auth.getSession().then(({ data, error }) => {
-      if (error) {
-        if (isNetworkFailure(error)) activateLocalMode()
+    let cancelled = false
+    let authSubscription
+    const initialize = async () => {
+      if (!isSupabaseConfigured) {
+        activateLocalMode(supabaseConfigError, true)
+        return
+      }
+      const result = await checkSupabaseConnection()
+      if (cancelled) return
+      if (!result.ok) {
+        activateLocalMode(result.reason, true)
+        return
+      }
+      setConnectionState('connected')
+      setConnectionReason(result.reason)
+      const loaded = await loadData(true)
+      if (!loaded || cancelled) return
+      try {
+        const { data, error } = await supabase.auth.getSession()
+        if (error) {
+          if (isSupabaseUnavailable(error)) activateLocalMode('تعذّر التحقق من إعدادات أو اتصال Supabase لجلسة الإدارة.')
+          else notify(`تعذر التحقق من الجلسة: ${error.message}`)
+        }
+        setSession(data?.session || null)
+        const { data: listener } = supabase.auth.onAuthStateChange((_event, nextSession) => setSession(nextSession))
+        authSubscription = listener.subscription
+      } catch (error) {
+        if (isSupabaseUnavailable(error)) activateLocalMode('تعذّر التحقق من إعدادات أو اتصال Supabase لجلسة الإدارة.')
         else notify(`تعذر التحقق من الجلسة: ${error.message}`)
       }
-      setSession(data?.session || null)
-    }).catch((error) => {
-      if (isNetworkFailure(error)) activateLocalMode()
-      else notify(`تعذر التحقق من الجلسة: ${error.message}`)
-    })
-    const { data: listener } = supabase.auth.onAuthStateChange((_event, nextSession) => setSession(nextSession))
-    return () => listener.subscription.unsubscribe()
-  }, [activateLocalMode, loadData, localMode, notify])
+    }
+    initialize()
+    return () => {
+      cancelled = true
+      authSubscription?.unsubscribe()
+    }
+  }, [])
+
+  useEffect(() => {
+    const syncRoute = () => {
+      const nextRoute = routeFromHash()
+      setRoute(nextRoute)
+      setAdminOpen(nextRoute.page === 'admin')
+    }
+    window.addEventListener('hashchange', syncRoute)
+    return () => window.removeEventListener('hashchange', syncRoute)
+  }, [])
 
   useEffect(() => {
     if (localSnapshot.error) notify(`تعذر قراءة الحفظ المحلي السابق: ${localSnapshot.error.message}`)
   }, [localSnapshot, notify])
+
+  const retrySupabase = useCallback(async () => {
+    if (!isSupabaseConfigured) {
+      activateLocalMode(supabaseConfigError)
+      return false
+    }
+    setConnectionState('checking')
+    setConnectionReason('جارٍ فحص الاتصال بقاعدة Supabase…')
+    const result = await checkSupabaseConnection()
+    if (!result.ok) {
+      activateLocalMode(result.reason)
+      return false
+    }
+    setConnectionState('connected')
+    setConnectionReason(result.reason)
+    setLocalMode(false)
+    return loadData(true)
+  }, [activateLocalMode, loadData])
+
+  const setLocalModeWithStatus = useCallback((enabled) => {
+    setLocalMode(enabled)
+    if (enabled) {
+      setConnectionState('local')
+      setConnectionReason('تعذّر تنفيذ العملية على Supabase؛ التغييرات الحالية تُحفظ محلياً فقط.')
+    } else {
+      setConnectionState('connected')
+      setConnectionReason('الاتصال بقاعدة Supabase يعمل.')
+    }
+  }, [])
 
   const convertPrice = useCallback((price) => {
     const rate = Number(settings.sar_to_yer_rate) || 1
@@ -204,14 +301,27 @@ function App() {
     const matchesQuery = searchable.includes(query.trim().toLowerCase())
     const matchesCategory = category === 'الكل' || (category === 'وصل حديثاً' ? part.is_new_arrival : part.category === category)
     const matchesMake = make === 'الكل' || part.manufacturer === make
+    const matchesModel = String(part.car_model || '').toLowerCase().includes(modelQuery.trim().toLowerCase())
+    const matchesPartNumber = String(part.part_number || '').toLowerCase().includes(partNumberQuery.trim().toLowerCase())
+    const matchesQuality = quality === 'الكل' || part.condition === quality
     const matchesAvailability = availability === 'الكل' || (availability === 'متوفر' ? Number(part.stock_qty) > 0 : Number(part.stock_qty) === 0)
-    return matchesQuery && matchesCategory && matchesMake && matchesAvailability
-  }), [parts, query, category, make, availability])
+    return matchesQuery && matchesCategory && matchesMake && matchesModel && matchesPartNumber && matchesQuality && matchesAvailability
+  }), [parts, query, category, make, modelQuery, partNumberQuery, quality, availability])
 
   const toggleCurrency = () => setDisplayCurrency((value) => value === 'SAR' ? 'YER' : 'SAR')
+  const navigate = (page, partId = '') => {
+    const hash = page === 'part' ? `#/part/${encodeURIComponent(partId)}` : `#/${page}`
+    if (window.location.hash === hash) {
+      setRoute(routeFromHash())
+      setAdminOpen(page === 'admin')
+    } else {
+      window.location.hash = hash
+    }
+    if (page === 'admin') setLoginError('')
+    window.scrollTo({ top: 0, behavior: 'smooth' })
+  }
   const openAdmin = () => {
-    setAdminOpen(true)
-    setLoginError('')
+    navigate('admin')
   }
   const signIn = async (event) => {
     event?.preventDefault()
@@ -223,23 +333,59 @@ function App() {
     try {
     const { error } = await supabase.auth.signInWithPassword({ email: loginEmail, password: loginPassword })
       if (!error) return
-      if (isNetworkFailure(error)) {
-        activateLocalMode()
+      if (isSupabaseUnavailable(error)) {
+        activateLocalMode('تعذّر الوصول إلى خدمة المصادقة في Supabase.')
         setSession({ local: true, user: { email: 'preview@local' } })
       } else setLoginError(error.message)
     } catch (error) {
-      if (isNetworkFailure(error)) {
-        activateLocalMode()
+      if (isSupabaseUnavailable(error)) {
+        activateLocalMode('تعذّر الوصول إلى Supabase أثناء تسجيل الدخول.')
         setSession({ local: true, user: { email: 'preview@local' } })
       } else setLoginError(error.message)
     }
   }
 
+  const submitPartRequest = async (formValues) => {
+    const payload = {
+      customer_name: formValues.customer_name.trim(),
+      customer_phone: formValues.customer_phone.trim(),
+      part_name: formValues.part_name.trim(),
+      part_number: formValues.part_number.trim(),
+      manufacturer: formValues.manufacturer.trim(),
+      car_model: formValues.car_model.trim(),
+      notes: formValues.notes.trim(),
+    }
+    if (!localMode) {
+      try {
+        const { error } = await supabase.from('part_requests').insert(payload)
+        if (!error) {
+          setRequests((current) => [{ ...payload, id: crypto.randomUUID(), created_at: new Date().toISOString() }, ...current])
+          setRequestDraft(null)
+          notify('تم إرسال طلب القطعة بنجاح؛ سنتواصل معك قريباً.')
+          return true
+        }
+        activateLocalMode(isNetworkFailure(error)
+          ? 'تعذّر إرسال الطلب بسبب الشبكة أو DNS.'
+          : `تعذّر حفظ الطلب في Supabase: ${error.message}`)
+      } catch (error) {
+        activateLocalMode(isNetworkFailure(error)
+          ? 'تعذّر إرسال الطلب بسبب الشبكة أو DNS.'
+          : `تعذّر حفظ الطلب في Supabase: ${error.message}`)
+      }
+    }
+    setRequests((current) => [{ ...payload, id: crypto.randomUUID(), created_at: new Date().toISOString() }, ...current])
+    setRequestDraft(null)
+    notify('تم حفظ طلبك محلياً على هذا الجهاز لحين عودة اتصال Supabase.')
+    return true
+  }
+
+  const selectedPart = parts.find((item) => String(item.id) === route.partId)
+
   return (
     <div className="app-shell">
       <header className="site-header">
         <div className="header-inner">
-          <a className="brand" href="#" aria-label="أبو نجم الأمين، الصفحة الرئيسية">
+          <a className="brand" href="#/home" aria-label="أبو نجم الأمين، الصفحة الرئيسية" onClick={(event) => { event.preventDefault(); navigate('home') }}>
             <Logo />
             <span className="brand-copy"><strong>أبو نجم الأمين</strong><small>لقطع غيار السيارات</small></span>
           </a>
@@ -255,63 +401,76 @@ function App() {
           </div>
         </div>
       </header>
-      {localMode && <div className="local-preview-banner"><CircleAlert size={18} /><span><strong>وضع المعاينة المحلي</strong> — التعديلات تحفظ في هذا المتصفح فقط، ولا تُرفع إلى Supabase تلقائياً.</span></div>}
+      <nav className="site-nav" aria-label="التنقل الرئيسي">
+        <button className={route.page === 'home' ? 'active' : ''} onClick={() => navigate('home')}>الرئيسية</button>
+        <button className={route.page === 'catalog' || route.page === 'part' ? 'active' : ''} onClick={() => navigate('catalog')}>الكتالوج والبحث المتقدم</button>
+        <button className={route.page === 'request' ? 'active' : ''} onClick={() => navigate('request')}>اطلب قطعة غير متوفرة</button>
+        <button className={route.page === 'about' ? 'active' : ''} onClick={() => navigate('about')}>من نحن والضمان والتواصل</button>
+        <button className={route.page === 'admin' ? 'active' : ''} onClick={openAdmin}>لوحة الإدارة</button>
+      </nav>
+      <section className={`connection-status ${connectionState}`} role="status" aria-live="polite">
+        <div className="connection-copy">
+          <span className="connection-indicator" />
+          <strong>{connectionState === 'connected' ? 'متصل بـ Supabase' : connectionState === 'checking' ? 'جارٍ فحص الاتصال' : 'وضع المعاينة المحلي'}</strong>
+          <span>{connectionReason}</span>
+          {localMode && <small>البيانات والتعديلات تحفظ في هذا المتصفح فقط ولا تُرسل تلقائياً إلى الخادم.</small>}
+        </div>
+        <button className="connection-retry" onClick={retrySupabase} disabled={connectionState === 'checking'}>
+          <RefreshCw size={15} className={connectionState === 'checking' ? 'spin' : ''} /> إعادة الاتصال بـ Supabase
+        </button>
+      </section>
 
       <main>
-        <section className="hero-section">
-          <div className="hero-content">
-            <span className="eyebrow"><span className="eyebrow-dot" /> خبرة تثق بها.. وقطع تدوم</span>
-            <h1>القطعة المناسبة،<br /><em>من المكان الأمين.</em></h1>
-            <p>نوفر قطع غيار أصلية وتجارية لمختلف أنواع السيارات، بجودة مضمونة وخدمة تليق بك.</p>
-            <a className="hero-cta" href="#catalog">تصفح القطع <ArrowLeft size={17} /></a>
-          </div>
-          <div className="hero-art">
-            <div className="hero-orbit orbit-one" /><div className="hero-orbit orbit-two" />
-            <div className="hero-emblem"><Logo small /><span>الأمين</span><small>قطع تثق بها</small></div>
-            <div className="hero-stamp"><BadgeCheck size={17} /> جودة مضمونة</div>
-          </div>
-          <div className="hero-bottom-line"><span /> قطع مختارة بعناية <span /> خدمة سريعة وموثوقة <span /></div>
-        </section>
-
-        <section className="catalog-section" id="catalog">
-          <div className="section-heading">
-            <div><span className="section-kicker">كتالوج المحل</span><h2>ابحث عن <em>قطعتك</em></h2></div>
-            <p>تصفح أحدث القطع المتوفرة لدينا<br />واطلبها مباشرة عبر واتساب.</p>
-          </div>
-          <div className="search-bar">
-            <Search size={20} />
-            <input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="ابحث باسم القطعة، رقمها، أو نوع السيارة..." aria-label="البحث في قطع الغيار" />
-            {query && <button className="clear-search" onClick={() => setQuery('')} aria-label="مسح البحث"><X size={17} /></button>}
-            <span className="search-shortcut">بحث فوري</span>
-          </div>
-          <div className="filter-toolbar">
-            <div className="category-tabs" role="tablist" aria-label="تصنيفات القطع">
-              {CATEGORIES.map((item) => <button key={item} role="tab" aria-selected={category === item} className={`category-tab ${category === item ? 'active' : ''} ${item === 'وصل حديثاً' ? 'new-tab' : ''}`} onClick={() => setCategory(item)}>{item === 'وصل حديثاً' && <Sparkles size={14} />}{item}</button>)}
+        {route.page === 'home' && <>
+          <section className="hero-section">
+            <div className="hero-content">
+              <span className="eyebrow"><span className="eyebrow-dot" /> خبرة تثق بها.. وقطع تدوم</span>
+              <h1>القطعة المناسبة،<br /><em>من المكان الأمين.</em></h1>
+              <p>نوفر قطع غيار أصلية وتجارية لمختلف أنواع السيارات، بجودة مضمونة وخدمة تليق بك.</p>
+              <button className="hero-cta" onClick={() => navigate('catalog')}>تصفح القطع <ArrowLeft size={17} /></button>
             </div>
-            <div className="select-filters">
-              <label className="select-wrap"><CarFront size={15} /><select value={make} onChange={(event) => setMake(event.target.value)} aria-label="تصفية حسب الشركة">{MAKES.map((item) => <option key={item}>{item}</option>)}</select><ChevronDown size={14} /></label>
-              <label className="select-wrap"><Filter size={14} /><select value={availability} onChange={(event) => setAvailability(event.target.value)} aria-label="تصفية حسب التوفر">{['الكل', 'متوفر', 'نفد'].map((item) => <option key={item}>{item}</option>)}</select><ChevronDown size={14} /></label>
+            <div className="hero-art">
+              <div className="hero-orbit orbit-one" /><div className="hero-orbit orbit-two" />
+              <div className="hero-emblem"><Logo small /><span>الأمين</span><small>قطع تثق بها</small></div>
+              <div className="hero-stamp"><BadgeCheck size={17} /> جودة مضمونة</div>
             </div>
-          </div>
-          <div className="results-caption"><span>{loading ? 'جارٍ تحميل القطع...' : `عرض ${filteredParts.length} ${filteredParts.length === 1 ? 'قطعة' : 'قطع'}`}</span><span className="results-rule" /><span className="caption-order"><SlidersHorizontal size={14} /> الأحدث أولاً</span></div>
-
-          {loading && <div className="loading-grid">{[1, 2, 3, 4].map((item) => <div className="skeleton-card" key={item} />)}</div>}
-          {!loading && filteredParts.length > 0 && <div className="parts-grid">{filteredParts.map((part) => <PartCard key={part.id} part={part} displayCurrency={displayCurrency} price={convertPrice(part.price)} whatsapp={settings.whatsapp_number} notify={notify} />)}</div>}
-          {!loading && filteredParts.length === 0 && <div className="empty-state"><Package size={32} /><strong>لا توجد قطع مطابقة</strong><span>جرّب تغيير البحث أو الفلاتر.</span><button onClick={() => { setQuery(''); setCategory('الكل'); setMake('الكل'); setAvailability('الكل') }}>إعادة ضبط الفلاتر</button></div>}
-        </section>
-
-        <section className="contact-banner">
-          <div className="contact-banner-copy"><span>تحتاج مساعدة في اختيار القطعة؟</span><strong>فريقنا جاهز لخدمتك</strong></div>
-          <div className="contact-banner-actions">
-            <a href={`${getWhatsApp(settings.whatsapp_number)}?text=${encodeURIComponent('السلام عليكم، أحتاج مساعدة في اختيار قطعة غيار.')}`} target="_blank" rel="noreferrer" className="whatsapp-cta">تواصل عبر واتساب <ArrowUpRight size={16} /></a>
-            <a href="tel:+967718008966" className="banner-phone"><Phone size={15} /><span dir="ltr">718 008 966</span></a>
-          </div>
-        </section>
+            <div className="hero-bottom-line"><span /> قطع مختارة بعناية <span /> خدمة سريعة وموثوقة <span /></div>
+          </section>
+          <CatalogSection
+            parts={filteredParts.slice(0, 6)} totalCount={filteredParts.length} loading={loading} compact
+            query={query} setQuery={setQuery} category={category} setCategory={setCategory}
+            make={make} setMake={setMake} availability={availability} setAvailability={setAvailability}
+            modelQuery={modelQuery} setModelQuery={setModelQuery}
+            partNumberQuery={partNumberQuery} setPartNumberQuery={setPartNumberQuery}
+            quality={quality} setQuality={setQuality} displayCurrency={displayCurrency}
+            convertPrice={convertPrice} whatsapp={settings.whatsapp_number} notify={notify}
+            onOpenDetails={(part) => navigate('part', part.id)} onBrowseAll={() => navigate('catalog')}
+          />
+          <ContactBanner whatsapp={settings.whatsapp_number} onRequest={() => navigate('request')} />
+        </>}
+        {route.page === 'catalog' && <CatalogSection
+          parts={filteredParts} totalCount={filteredParts.length} loading={loading}
+          query={query} setQuery={setQuery} category={category} setCategory={setCategory}
+          make={make} setMake={setMake} availability={availability} setAvailability={setAvailability}
+          modelQuery={modelQuery} setModelQuery={setModelQuery}
+          partNumberQuery={partNumberQuery} setPartNumberQuery={setPartNumberQuery}
+          quality={quality} setQuality={setQuality} displayCurrency={displayCurrency}
+          convertPrice={convertPrice} whatsapp={settings.whatsapp_number} notify={notify}
+          onOpenDetails={(part) => navigate('part', part.id)} onBrowseAll={() => navigate('catalog')}
+        />}
+        {route.page === 'part' && <PartDetailPage
+          part={selectedPart}
+          displayCurrency={displayCurrency} convertPrice={convertPrice}
+          whatsapp={settings.whatsapp_number} onBack={() => navigate('catalog')}
+          onRequest={() => { setRequestDraft(selectedPart); navigate('request') }}
+        />}
+        {route.page === 'request' && <MissingPartRequestPage onSubmit={submitPartRequest} localMode={localMode} initialPart={requestDraft} />}
+        {route.page === 'about' && <AboutPage whatsapp={settings.whatsapp_number} />}
       </main>
 
       <footer className="site-footer">
         <div className="footer-main">
-          <a className="brand footer-brand" href="#"><Logo small /><span className="brand-copy"><strong>أبو نجم الأمين</strong><small>لقطع غيار السيارات</small></span></a>
+          <a className="brand footer-brand" href="#/home" onClick={(event) => { event.preventDefault(); navigate('home') }}><Logo small /><span className="brand-copy"><strong>أبو نجم الأمين</strong><small>لقطع غيار السيارات</small></span></a>
           <p>قطع غيار تثق بها، وخدمة تستحقها.</p>
           <div className="footer-contacts"><a href="tel:+967718008966" dir="ltr">718 008 966</a><i /> <a href="tel:+967780633339" dir="ltr">780 633 339</a></div>
         </div>
@@ -320,17 +479,165 @@ function App() {
 
       {adminOpen && <AdminModal
         session={session} setSession={setSession} parts={parts} setParts={setParts} settings={settings} setSettings={setSettings}
-        movements={movements} setMovements={setMovements} localMode={localMode} setLocalMode={setLocalMode}
+        movements={movements} setMovements={setMovements} requests={requests} setRequests={setRequests}
+        localMode={localMode} setLocalMode={setLocalModeWithStatus} connectionReason={connectionReason}
         displayCurrency={displayCurrency} setDisplayCurrency={setDisplayCurrency} toggleCurrency={toggleCurrency} convertPrice={convertPrice} signIn={signIn}
         loginEmail={loginEmail} setLoginEmail={setLoginEmail} loginPassword={loginPassword} setLoginPassword={setLoginPassword}
-        loginError={loginError} setLoginError={setLoginError} close={() => setAdminOpen(false)} notify={notify} refresh={loadData}
+        loginError={loginError} setLoginError={setLoginError} close={() => navigate('home')} notify={notify} refresh={loadData}
       />}
       {toast && <div className="toast-message"><Check size={16} />{toast}</div>}
     </div>
   )
 }
 
-function PartCard({ part, displayCurrency, price, whatsapp, notify }) {
+function CatalogSection({
+  parts, totalCount, loading, compact = false, query, setQuery, category, setCategory,
+  make, setMake, availability, setAvailability, modelQuery, setModelQuery,
+  partNumberQuery, setPartNumberQuery, quality, setQuality, displayCurrency,
+  convertPrice, whatsapp, notify, onOpenDetails, onBrowseAll,
+}) {
+  const resetFilters = () => {
+    setQuery('')
+    setCategory('الكل')
+    setMake('الكل')
+    setAvailability('الكل')
+    setModelQuery('')
+    setPartNumberQuery('')
+    setQuality('الكل')
+  }
+  return (
+    <section className={`catalog-section ${compact ? 'compact-catalog' : ''}`}>
+      <div className="section-heading">
+        <div><span className="section-kicker">{compact ? 'مختارات المتجر' : 'كتالوج المحل'}</span><h2>{compact ? <>قطع <em>مميزة</em></> : <>ابحث عن <em>قطعتك</em></>}</h2></div>
+        <p>تصفح أحدث القطع المتوفرة لدينا<br />واطلبها مباشرة عبر واتساب.</p>
+      </div>
+      <div className="search-bar">
+        <Search size={20} />
+        <input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="ابحث باسم القطعة، رقمها، أو نوع السيارة..." aria-label="البحث في قطع الغيار" />
+        {query && <button className="clear-search" onClick={() => setQuery('')} aria-label="مسح البحث"><X size={17} /></button>}
+        <span className="search-shortcut">بحث فوري</span>
+      </div>
+      <div className="filter-toolbar">
+        <div className="category-tabs" role="tablist" aria-label="تصنيفات القطع">
+          {CATEGORIES.map((item) => <button key={item} role="tab" aria-selected={category === item} className={`category-tab ${category === item ? 'active' : ''} ${item === 'وصل حديثاً' ? 'new-tab' : ''}`} onClick={() => setCategory(item)}>{item === 'وصل حديثاً' && <Sparkles size={14} />}{item}</button>)}
+        </div>
+        <div className="select-filters">
+          <label className="select-wrap"><CarFront size={15} /><select value={make} onChange={(event) => setMake(event.target.value)} aria-label="تصفية حسب الشركة">{MAKES.map((item) => <option key={item}>{item}</option>)}</select><ChevronDown size={14} /></label>
+          <label className="select-wrap"><Wrench size={14} /><select value={quality} onChange={(event) => setQuality(event.target.value)} aria-label="تصفية حسب الجودة">{['الكل', 'جديد أصلي', 'تجاري', 'تشليح'].map((item) => <option key={item}>{item}</option>)}</select><ChevronDown size={14} /></label>
+          <label className="select-wrap"><Filter size={14} /><select value={availability} onChange={(event) => setAvailability(event.target.value)} aria-label="تصفية حسب التوفر">{['الكل', 'متوفر', 'نفد'].map((item) => <option key={item}>{item}</option>)}</select><ChevronDown size={14} /></label>
+        </div>
+      </div>
+      {!compact && <div className="advanced-search-grid">
+        <label><span>موديل السيارة</span><input value={modelQuery} onChange={(event) => setModelQuery(event.target.value)} placeholder="مثال: كامري 2020" /></label>
+        <label><span>رقم القطعة</span><input dir="ltr" value={partNumberQuery} onChange={(event) => setPartNumberQuery(event.target.value)} placeholder="OEM / Part Number" /></label>
+      </div>}
+      <div className="results-caption"><span>{loading ? 'جارٍ تحميل القطع...' : `عرض ${totalCount} ${totalCount === 1 ? 'قطعة' : 'قطع'}`}</span><span className="results-rule" /><span className="caption-order"><SlidersHorizontal size={14} /> الأحدث أولاً</span></div>
+      {loading && <div className="loading-grid">{[1, 2, 3, 4].map((item) => <div className="skeleton-card" key={item} />)}</div>}
+      {!loading && parts.length > 0 && <div className="parts-grid">{parts.map((part) => <PartCard key={part.id} part={part} displayCurrency={displayCurrency} price={convertPrice(part.price)} whatsapp={whatsapp} notify={notify} onOpenDetails={onOpenDetails} />)}</div>}
+      {!loading && parts.length === 0 && <div className="empty-state"><Package size={32} /><strong>لا توجد قطع مطابقة</strong><span>جرّب تغيير البحث أو الفلاتر.</span><button onClick={resetFilters}>إعادة ضبط الفلاتر</button></div>}
+      {compact && totalCount > parts.length && <div className="browse-all-wrap"><button className="secondary-button" onClick={onBrowseAll}>عرض الكتالوج كاملاً <ArrowLeft size={15} /></button></div>}
+    </section>
+  )
+}
+
+function ContactBanner({ whatsapp, onRequest }) {
+  return <section className="contact-banner">
+    <div className="contact-banner-copy"><span>تحتاج مساعدة في اختيار القطعة؟</span><strong>فريقنا جاهز لخدمتك</strong></div>
+    <div className="contact-banner-actions">
+      <a href={`${getWhatsApp(whatsapp)}?text=${encodeURIComponent('السلام عليكم، أحتاج مساعدة في اختيار قطعة غيار.')}`} target="_blank" rel="noreferrer" className="whatsapp-cta">تواصل عبر واتساب <ArrowUpRight size={16} /></a>
+      <button className="banner-request" onClick={onRequest}>اطلب قطعة غير متوفرة</button>
+      <a href="tel:+967718008966" className="banner-phone"><Phone size={15} /><span dir="ltr">718 008 966</span></a>
+    </div>
+  </section>
+}
+
+function PartDetailPage({ part, displayCurrency, convertPrice, whatsapp, onBack, onRequest }) {
+  if (!part) return <section className="detail-page"><div className="empty-state"><Package size={32} /><strong>لم نعثر على هذه القطعة</strong><span>قد تكون حُذفت من الكتالوج.</span><button onClick={onBack}>العودة إلى الكتالوج</button></div></section>
+  const available = Number(part.stock_qty) > 0
+  const message = `السلام عليكم، أريد الاستفسار عن القطعة:\n${part.name}\nرقم القطعة: ${part.part_number || 'غير محدد'}\nالسيارة: ${part.manufacturer || ''} ${part.car_model || ''}`
+  return <section className="detail-page">
+    <button className="back-link" onClick={onBack}><ArrowLeft size={16} /> العودة إلى الكتالوج</button>
+    <article className="detail-card">
+      <div className="detail-image">{part.image_url ? <img src={part.image_url} alt={part.name} /> : <div className="part-placeholder"><Wrench size={42} /><span>قطع أصلية مختارة</span></div>}{part.is_new_arrival && <span className="arrival-badge"><Sparkles size={12} /> وصل حديثاً</span>}</div>
+      <div className="detail-copy">
+        <span className="section-kicker">{part.category || 'قطع غيار'}</span>
+        <h1>{part.name}</h1>
+        <span className="part-condition">{part.condition || 'جديد أصلي'}</span>
+        <p className="detail-car"><CarFront size={17} />{part.manufacturer} · {part.car_model || 'موديل غير محدد'}</p>
+        <div className="detail-part-number"><span>رقم القطعة</span><strong dir="ltr">{part.part_number || 'غير محدد'}</strong></div>
+        <div className="detail-stock"><span className={`stock-badge ${available ? 'available' : 'unavailable'}`}><i />{available ? `متوفر · ${part.stock_qty}` : 'نفد المخزون'}</span><strong>{formatPrice(convertPrice(part.price), displayCurrency)}</strong></div>
+        <div className="detail-actions">
+          <a className="primary-button" href={`${getWhatsApp(whatsapp)}?text=${encodeURIComponent(message)}`} target="_blank" rel="noreferrer"><MessageCircle size={16} />{available ? 'اطلب عبر واتساب' : 'استفسر عن التوفر'}</a>
+          {!available && <button className="secondary-button" onClick={onRequest}>اطلب القطعة عند توفرها</button>}
+        </div>
+      </div>
+    </article>
+  </section>
+}
+
+function MissingPartRequestPage({ onSubmit, localMode, initialPart }) {
+  const emptyRequest = () => ({ customer_name: '', customer_phone: '', part_name: '', part_number: '', manufacturer: '', car_model: '', notes: '' })
+  const [values, setValues] = useState(() => initialPart ? {
+    ...emptyRequest(),
+    part_name: initialPart.name || '',
+    part_number: initialPart.part_number || '',
+    manufacturer: initialPart.manufacturer || '',
+    car_model: initialPart.car_model || '',
+  } : emptyRequest())
+  const [submitting, setSubmitting] = useState(false)
+  const [error, setError] = useState('')
+  useEffect(() => {
+    if (initialPart) setValues((current) => ({
+      ...current,
+      part_name: initialPart.name || '',
+      part_number: initialPart.part_number || '',
+      manufacturer: initialPart.manufacturer || '',
+      car_model: initialPart.car_model || '',
+    }))
+  }, [initialPart])
+  const update = (key, value) => setValues((current) => ({ ...current, [key]: value }))
+  const submit = async (event) => {
+    event.preventDefault()
+    setError('')
+    setSubmitting(true)
+    try {
+      const saved = await onSubmit(values)
+      if (saved) setValues(emptyRequest())
+    } catch (submitError) {
+      setError(`تعذر حفظ الطلب: ${submitError.message}`)
+    } finally {
+      setSubmitting(false)
+    }
+  }
+  return <section className="request-page">
+    <div className="page-intro"><span className="section-kicker">خدمة البحث عن القطع</span><h1>اطلب قطعة <em>غير متوفرة</em></h1><p>أرسل تفاصيل القطعة والسيارة، وسنتواصل معك عند توفرها أو العثور على بديل مناسب.</p></div>
+    {localMode && <div className="request-local-note"><CircleAlert size={17} /> طلبك سيُحفظ محلياً على هذا الجهاز لحين نجاح الاتصال بـSupabase.</div>}
+    {error && <div className="form-error">{error}</div>}
+    <form className="request-form" onSubmit={submit}>
+      <label>اسمك الكامل *<input required maxLength="120" value={values.customer_name} onChange={(event) => update('customer_name', event.target.value)} /></label>
+      <label>رقم الهاتف أو واتساب *<input required type="tel" dir="ltr" maxLength="30" value={values.customer_phone} onChange={(event) => update('customer_phone', event.target.value)} placeholder="9677XXXXXXXX" /></label>
+      <label>اسم القطعة المطلوبة *<input required maxLength="160" value={values.part_name} onChange={(event) => update('part_name', event.target.value)} /></label>
+      <label>رقم القطعة<input dir="ltr" maxLength="100" value={values.part_number} onChange={(event) => update('part_number', event.target.value)} /></label>
+      <label>الشركة المصنعة<input maxLength="80" value={values.manufacturer} onChange={(event) => update('manufacturer', event.target.value)} placeholder="تويوتا، نيسان..." /></label>
+      <label>نوع / موديل السيارة<input maxLength="120" value={values.car_model} onChange={(event) => update('car_model', event.target.value)} /></label>
+      <label className="request-notes">تفاصيل إضافية<textarea rows="4" maxLength="1200" value={values.notes} onChange={(event) => update('notes', event.target.value)} placeholder="سنة الصنع، الفئة، وصف القطعة..." /></label>
+      <button className="primary-button request-submit" disabled={submitting}><Send size={16} />{submitting ? 'جارٍ إرسال الطلب...' : 'إرسال طلب القطعة'}</button>
+    </form>
+  </section>
+}
+
+function AboutPage({ whatsapp }) {
+  return <section className="about-page">
+    <div className="page-intro"><span className="section-kicker">أبو نجم الأمين</span><h1>قطع غيار تثق بها،<br /><em>وخدمة تستحقها.</em></h1><p>متجر متخصص في قطع غيار السيارات لمساعدتك في الوصول إلى القطعة المناسبة لسيارتك.</p></div>
+    <div className="about-cards">
+      <article><BadgeCheck size={23} /><h2>الجودة والحالة</h2><p>تُعرض حالة كل قطعة بوضوح: جديد أصلي أو تجاري أو تشليح. يرجى التأكد من مطابقة رقم القطعة وموديل السيارة قبل الشراء.</p></article>
+      <article><Info size={23} /><h2>الضمان والاستبدال</h2><p>تختلف شروط الضمان والاستبدال بحسب نوع القطعة وحالتها والمورد. تواصل معنا قبل الطلب لتأكيد الشروط الخاصة بالقطعة المطلوبة.</p></article>
+      <article><MapPin size={23} /><h2>تواصل معنا</h2><p>نساعدك في البحث عن قطع تويوتا ولكزس ونيسان وإيسوزو وميتسوبيشي وهيونداي وغيرها.</p><div className="about-contacts"><a href="tel:+967718008966" dir="ltr">718 008 966</a><a href="tel:+967780633339" dir="ltr">780 633 339</a><a href={`${getWhatsApp(whatsapp)}?text=${encodeURIComponent('السلام عليكم، أود الاستفسار عن قطع الغيار.')}`} target="_blank" rel="noreferrer"><MessageCircle size={14} /> واتساب المحل</a></div></article>
+    </div>
+  </section>
+}
+
+function PartCard({ part, displayCurrency, price, whatsapp, notify, onOpenDetails }) {
   const inStock = Number(part.stock_qty) > 0
   const orderMessage = `السلام عليكم، أريد الاستفسار عن:\nالقطعة: ${part.name}\nرقم القطعة: ${part.part_number || 'غير محدد'}\nالسيارة: ${part.car_model || 'غير محددة'}`
   const copyPartNumber = async () => {
@@ -351,7 +658,7 @@ function PartCard({ part, displayCurrency, price, whatsapp, notify }) {
       </div>
       <div className="part-card-body">
         <div className="part-category-row"><span className="part-category">{part.category || 'قطع غيار'}</span><span className="part-condition">{part.condition || 'جديد أصلي'}</span></div>
-        <h3>{part.name}</h3>
+        <div className="part-title-row"><h3>{part.name}</h3><button className="details-link" onClick={() => onOpenDetails(part)}>التفاصيل</button></div>
         <button className="part-number" onClick={copyPartNumber} title="نسخ رقم القطعة"><span>رقم القطعة</span><strong dir="ltr">{part.part_number || '—'}</strong><Copy size={13} /></button>
         <div className="part-car"><CarFront size={15} /><span>{part.manufacturer} <b>·</b> {part.car_model}</span></div>
         <div className="part-card-bottom">
@@ -366,7 +673,7 @@ function PartCard({ part, displayCurrency, price, whatsapp, notify }) {
 function AdminModal(props) {
   const {
     session, setSession, parts, setParts, settings, setSettings, displayCurrency, setDisplayCurrency, toggleCurrency, convertPrice, signIn,
-    movements, setMovements, localMode, setLocalMode,
+    movements, setMovements, requests, setRequests, localMode, setLocalMode, connectionReason,
     loginEmail, setLoginEmail, loginPassword, setLoginPassword, loginError, setLoginError, close, notify, refresh,
   } = props
   const [tab, setTab] = useState('inventory')
@@ -377,6 +684,9 @@ function AdminModal(props) {
   const [form, setForm] = useState(emptyPart())
   const [supplyTarget, setSupplyTarget] = useState(null)
   const [supplyAmount, setSupplyAmount] = useState('1')
+  const [saleTarget, setSaleTarget] = useState(null)
+  const [saleCustomerName, setSaleCustomerName] = useState('')
+  const [saleCustomerPhone, setSaleCustomerPhone] = useState('')
   const [settingsForm, setSettingsForm] = useState(settings)
   const [saveSettingsError, setSaveSettingsError] = useState('')
 
@@ -385,13 +695,13 @@ function AdminModal(props) {
     setMovementLoading(true)
     try {
       const { data, error } = await supabase.from('stock_movements').select('*, parts(name, part_number)').order('created_at', { ascending: false }).limit(100)
-      if (error && isNetworkFailure(error)) {
+      if (error && isSupabaseUnavailable(error)) {
         setLocalMode(true)
         notify('انقطع الاتصال بـSupabase؛ سيُعرض سجل المعاينة المحفوظ محلياً.')
       } else if (error) notify(`تعذر تحميل سجل الحركات: ${error.message}`)
       else setMovements(data || [])
     } catch (error) {
-      if (isNetworkFailure(error)) {
+      if (isSupabaseUnavailable(error)) {
         setLocalMode(true)
         notify('انقطع الاتصال بـSupabase؛ سيُعرض سجل المعاينة المحفوظ محلياً.')
       } else notify(`تعذر تحميل سجل الحركات: ${error.message}`)
@@ -404,9 +714,44 @@ function AdminModal(props) {
     if (tab === 'movements') loadMovements()
   }, [tab, loadMovements])
 
+  const loadManagerData = useCallback(async () => {
+    if (localMode || !session || session.local || !isSupabaseConfigured) return
+    setMovementLoading(true)
+    try {
+      const [
+        { data: movementData, error: movementError },
+        { data: requestData, error: requestError },
+      ] = await Promise.all([
+        supabase.from('stock_movements').select('*, parts(name, part_number)').order('created_at', { ascending: false }),
+        supabase.from('part_requests').select('*').order('created_at', { ascending: false }),
+      ])
+      const error = movementError || requestError
+      if (error) {
+        setLocalMode(true)
+        notify(`تعذّر تحميل بيانات التصدير: ${error.message}`)
+        return
+      }
+      setMovements(movementData || [])
+      setRequests(requestData || [])
+    } catch (error) {
+      setLocalMode(true)
+      notify(`تعذّر تحميل بيانات التصدير: ${error.message}`)
+    } finally {
+      setMovementLoading(false)
+    }
+  }, [localMode, session, setLocalMode, setMovements, setRequests, notify])
+
+  useEffect(() => {
+    if (tab === 'exports') loadManagerData()
+  }, [tab, loadManagerData])
+
   useEffect(() => {
     setSettingsForm(settings)
   }, [settings])
+
+  const managerExports = useMemo(() => buildManagerCsvExports({
+    parts, requests, movements, currency: settings.base_currency,
+  }), [parts, requests, movements, settings.base_currency])
 
   const totalValue = parts.reduce((sum, part) => sum + Number(part.price || 0) * Number(part.stock_qty || 0), 0)
   const lowStock = parts.filter((part) => Number(part.stock_qty) > 0 && Number(part.stock_qty) <= Number(part.min_stock_alert || 0)).length
@@ -449,7 +794,7 @@ function AdminModal(props) {
           ? await supabase.from('parts').update(payload).eq('id', editing)
           : await supabase.from('parts').insert(payload)
         if (result.error) {
-          if (!isNetworkFailure(result.error)) {
+          if (!isSupabaseUnavailable(result.error)) {
             setSaving(false)
             return notify(`تعذر حفظ القطعة: ${result.error.message}`)
           }
@@ -460,7 +805,7 @@ function AdminModal(props) {
           await refresh()
         }
       } catch (error) {
-        if (!isNetworkFailure(error)) {
+        if (!isSupabaseUnavailable(error)) {
           setSaving(false)
           return notify(`تعذر حفظ القطعة: ${error.message}`)
         }
@@ -501,7 +846,7 @@ function AdminModal(props) {
       const fileName = `${crypto.randomUUID()}-${file.name.replace(/[^\w.-]/g, '-')}`
       const { data, error } = await supabase.storage.from('parts-images').upload(fileName, file, { upsert: false })
       if (error) {
-        if (!isNetworkFailure(error)) return notify(`تعذر رفع الصورة: ${error.message}`)
+        if (!isSupabaseUnavailable(error)) return notify(`تعذر رفع الصورة: ${error.message}`)
         setLocalMode(true)
         if (file.size > 512 * 1024) return notify('انقطع الاتصال؛ في وضع المعاينة المحلي الحد الأقصى للصورة 512 كيلوبايت.')
         const dataUrl = await new Promise((resolve, reject) => {
@@ -517,7 +862,7 @@ function AdminModal(props) {
       updateForm('image_url', publicUrl.publicUrl)
       notify('تم رفع الصورة بنجاح')
     } catch (error) {
-      if (isNetworkFailure(error)) {
+      if (isSupabaseUnavailable(error)) {
         setLocalMode(true)
         if (file.size <= 512 * 1024) {
           try {
@@ -539,7 +884,7 @@ function AdminModal(props) {
     }
   }
 
-  const saveLocalStockMovement = (part, delta) => {
+  const saveLocalStockMovement = (part, delta, customer = {}) => {
     const nextQuantity = Number(part.stock_qty) + delta
     if (nextQuantity < 0) return notify('الكمية المتوفرة لا تكفي لتسجيل البيع.')
     const now = new Date().toISOString()
@@ -551,31 +896,37 @@ function AdminModal(props) {
       movement_type: movementType,
       quantity_delta: delta,
       note: delta < 0 ? 'بيع قطعة واحدة' : 'توريد مخزون',
+      unit_price: delta < 0 ? Number(part.price) : Number(part.cost_price),
+      currency: settings.base_currency,
+      customer_name: customer.customer_name || '',
+      customer_phone: customer.customer_phone || '',
       created_at: now,
       parts: { name: part.name, part_number: part.part_number },
     }, ...current])
     notify(delta < 0 ? 'تم تسجيل البيع محلياً وخصم قطعة' : `تم تسجيل توريد ${delta} قطعة محلياً`)
   }
 
-  const adjustStock = async (part, delta) => {
-    if (localMode) return saveLocalStockMovement(part, delta)
+  const adjustStock = async (part, delta, customer = {}) => {
+    if (localMode) return saveLocalStockMovement(part, delta, customer)
     try {
       const { error } = await supabase.rpc('adjust_stock', {
         p_part_id: part.id,
         p_quantity_delta: delta,
         p_movement_type: delta < 0 ? 'sale' : 'supply',
         p_note: delta < 0 ? 'بيع قطعة واحدة' : 'توريد مخزون',
+        p_customer_name: customer.customer_name || '',
+        p_customer_phone: customer.customer_phone || '',
       })
       if (error) {
-        if (!isNetworkFailure(error)) return notify(`تعذر تحديث المخزون: ${error.message}`)
+        if (!isSupabaseUnavailable(error)) return notify(`تعذر تحديث المخزون: ${error.message}`)
         setLocalMode(true)
-        return saveLocalStockMovement(part, delta)
+        return saveLocalStockMovement(part, delta, customer)
       }
       notify(delta < 0 ? 'تم تسجيل البيع وخصم قطعة' : `تم توريد ${delta} قطعة`)
     } catch (error) {
-      if (!isNetworkFailure(error)) return notify(`تعذر تحديث المخزون: ${error.message}`)
+      if (!isSupabaseUnavailable(error)) return notify(`تعذر تحديث المخزون: ${error.message}`)
       setLocalMode(true)
-      return saveLocalStockMovement(part, delta)
+      return saveLocalStockMovement(part, delta, customer)
     }
     await refresh()
     if (tab === 'movements') await loadMovements()
@@ -591,7 +942,7 @@ function AdminModal(props) {
     try {
       const { error } = await supabase.from('parts').delete().eq('id', part.id)
       if (error) {
-        if (!isNetworkFailure(error)) return notify(`تعذر حذف القطعة: ${error.message}`)
+        if (!isSupabaseUnavailable(error)) return notify(`تعذر حذف القطعة: ${error.message}`)
         setLocalMode(true)
       } else {
         notify('تم حذف القطعة')
@@ -599,7 +950,7 @@ function AdminModal(props) {
         return
       }
     } catch (error) {
-      if (!isNetworkFailure(error)) return notify(`تعذر حذف القطعة: ${error.message}`)
+      if (!isSupabaseUnavailable(error)) return notify(`تعذر حذف القطعة: ${error.message}`)
       setLocalMode(true)
     }
     setParts((current) => current.filter((item) => item.id !== part.id))
@@ -636,7 +987,7 @@ function AdminModal(props) {
         p_whatsapp_number: payload.whatsapp_number,
       })
       if (error) {
-        if (!isNetworkFailure(error)) return setSaveSettingsError(error.message)
+        if (!isSupabaseUnavailable(error)) return setSaveSettingsError(error.message)
         setLocalMode(true)
         return saveSettingsLocally(payload)
       }
@@ -644,7 +995,7 @@ function AdminModal(props) {
       notify('تم حفظ إعدادات العملة وبيانات واتساب')
       await refresh()
     } catch (error) {
-      if (!isNetworkFailure(error)) return setSaveSettingsError(error.message)
+      if (!isSupabaseUnavailable(error)) return setSaveSettingsError(error.message)
       setLocalMode(true)
       saveSettingsLocally(payload)
     }
@@ -665,7 +1016,7 @@ function AdminModal(props) {
     <div className="modal-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) close() }}>
       <section className="admin-modal" role="dialog" aria-modal="true" aria-labelledby="admin-title">
         <div className="admin-topbar"><div className="admin-title-group"><div className="admin-lock"><ShieldCheck size={19} /></div><div><h2 id="admin-title">إدارة المحل</h2><span>لوحة المخزون والإعدادات</span></div></div><div className="admin-top-actions"><button className="currency-toggle admin-currency" onClick={toggleCurrency}><span>{displayCurrency === 'SAR' ? 'ر.س' : 'ر.ي'}</span><ArrowDownUp size={14} /><span>{displayCurrency === 'SAR' ? 'ر.ي' : 'ر.س'}</span></button><button className="modal-close" onClick={close} aria-label="إغلاق"><X size={20} /></button></div></div>
-        {localMode && <div className="setup-notice local-mode-notice"><CircleAlert size={18} /><span><strong>وضع المعاينة المحلي:</strong> يمكنك إدارة القطع والإعدادات الآن؛ جميع التغييرات تحفظ في هذا المتصفح فقط ولا تُرسل إلى Supabase حتى عودة الاتصال.</span></div>}
+        {localMode && <div className="setup-notice local-mode-notice"><CircleAlert size={18} /><span><strong>وضع المعاينة المحلي:</strong> {connectionReason} التغييرات تحفظ في هذا المتصفح فقط ولا تُرسل إلى Supabase تلقائياً.</span></div>}
         {!session ? (
           localMode ? <div className="login-panel">
             <div className="login-icon"><ShieldCheck size={26} /></div><h3>معاينة لوحة الإدارة</h3><p>الاتصال بـSupabase غير متاح حالياً. يمكنك المتابعة محلياً؛ لا تُعد هذه الجلسة دخولاً آمناً ولا تُزامن البيانات إلى الخادم.</p>
@@ -685,7 +1036,7 @@ function AdminModal(props) {
             <StatCard icon={<Gauge size={17} />} label="مخزون منخفض" value={lowStock} detail="وصل إلى حد التنبيه" tone="orange" />
             <StatCard icon={<CircleAlert size={17} />} label="نفد المخزون" value={outOfStock} detail="يحتاج إلى توريد" tone="red" />
           </div>
-          <div className="admin-tabs"><button className={tab === 'inventory' ? 'selected' : ''} onClick={() => setTab('inventory')}><Package size={16} /> المخزون</button><button className={tab === 'movements' ? 'selected' : ''} onClick={() => setTab('movements')}><ArrowDownUp size={16} /> سجل الحركات</button><button className={tab === 'settings' ? 'selected' : ''} onClick={() => setTab('settings')}><Settings2 size={16} /> إعدادات المحل</button></div>
+          <div className="admin-tabs"><button className={tab === 'inventory' ? 'selected' : ''} onClick={() => setTab('inventory')}><Package size={16} /> المخزون</button><button className={tab === 'movements' ? 'selected' : ''} onClick={() => setTab('movements')}><ArrowDownUp size={16} /> سجل الحركات</button><button className={tab === 'settings' ? 'selected' : ''} onClick={() => setTab('settings')}><Settings2 size={16} /> إعدادات المحل</button><button className={tab === 'exports' ? 'selected' : ''} onClick={() => setTab('exports')}><FileSpreadsheet size={16} /> تصدير Manager CSV</button></div>
 
           {tab === 'inventory' && <div className="inventory-tab">
             <form className="part-form" onSubmit={savePart}>
@@ -715,7 +1066,7 @@ function AdminModal(props) {
               <div className="inventory-item-info">{part.image_url ? <img src={part.image_url} alt="" /> : <div className="mini-part-icon"><Wrench size={18} /></div>}<div><strong>{part.name}</strong><span dir="ltr">{part.part_number || 'بدون رقم'} · {part.manufacturer}</span></div></div>
               <div className="inventory-qty"><strong>{part.stock_qty}</strong><span>قطعة</span></div>
               <div className="inventory-price">{formatPrice(convertPrice(part.price), displayCurrency)}<small>سعر الوحدة</small></div>
-              <div className="inventory-row-actions"><button title="بيع قطعة واحدة" disabled={Number(part.stock_qty) < 1} className="quick-sell" onClick={() => adjustStock(part, -1)}><ShoppingBag size={14} /> بيع (-1)</button><button title="توريد مخزون" className="quick-supply" onClick={() => setSupplyTarget(part)}><Truck size={14} /> توريد (+)</button><button title="تعديل" className="icon-action" onClick={() => beginEdit(part)}><Pencil size={15} /></button><button title="حذف" className="icon-action delete-action" onClick={() => deletePart(part)}><Trash2 size={15} /></button></div>
+              <div className="inventory-row-actions"><button title="بيع قطعة واحدة" disabled={Number(part.stock_qty) < 1} className="quick-sell" onClick={() => { setSaleTarget(part); setSaleCustomerName(''); setSaleCustomerPhone('') }}><ShoppingBag size={14} /> بيع (-1)</button><button title="توريد مخزون" className="quick-supply" onClick={() => setSupplyTarget(part)}><Truck size={14} /> توريد (+)</button><button title="تعديل" className="icon-action" onClick={() => beginEdit(part)}><Pencil size={15} /></button><button title="حذف" className="icon-action delete-action" onClick={() => deletePart(part)}><Trash2 size={15} /></button></div>
             </div>)}</div>
           </div>}
 
@@ -734,9 +1085,24 @@ function AdminModal(props) {
             <div className="settings-hint"><CircleAlert size={16} /><span>رقم واتساب المحدد هنا هو رقم التواصل الافتراضي لأزرار الطلب. أرقام الاتصال الأخرى ثابتة في الترويسة والتذييل.</span></div>
             <button className="primary-button settings-save"><Check size={16} /> حفظ الإعدادات</button>
           </form>}
+
+          {tab === 'exports' && <section className="manager-exports-panel">
+            <div className="table-heading"><div><h3>التصدير المحاسبي لبرنامج Manager</h3><p>ملفات CSV بترميز UTF-8 وأعمدة عربية موحدة؛ اختر نوع البيانات المطلوب.</p></div><FileSpreadsheet size={20} /></div>
+            {localMode && <div className="export-local-note"><CircleAlert size={15} /> التصدير يشمل البيانات المتاحة محلياً فقط. لا تُضمّن الطلبات أو الحركات البعيدة غير المحمّلة.</div>}
+            <div className="manager-export-grid">
+              {managerExports.map((item) => <article className="manager-export-card" key={item.key}>
+                <div><strong>{item.label}</strong><span>{item.rows.length} سجل</span></div>
+                <button className="primary-button" disabled={movementLoading} onClick={() => { downloadManagerCsv(item); notify(`تم تجهيز ملف ${item.label} بصيغة CSV`) }}><Download size={15} /> تنزيل CSV</button>
+              </article>)}
+            </div>
+            {movementLoading && <p className="export-loading">جارٍ تحميل الطلبات والحركات من Supabase…</p>}
+            <p className="export-columns">الأعمدة: التاريخ، رقم المرجع، البيان، الكمية، السعر، الإجمالي، العملة، اسم العميل، الهاتف، رقم القطعة، نوع الحركة.</p>
+            {!localMode && session && !session.local && <button className="refresh-button export-refresh" onClick={loadManagerData}><RefreshCw size={14} /> تحديث بيانات التصدير</button>}
+          </section>}
         </div>}
       </section>
-      {supplyTarget && <div className="supply-backdrop"><form className="supply-dialog" onSubmit={(event) => { event.preventDefault(); const amount = Number(supplyAmount); if (amount < 1) return; adjustStock(supplyTarget, amount); setSupplyTarget(null) }}><button type="button" className="modal-close supply-close" onClick={() => setSupplyTarget(null)}><X size={18} /></button><div className="supply-icon"><Truck size={21} /></div><h3>توريد مخزون</h3><p>{supplyTarget.name}</p><label>الكمية المورّدة<input type="number" min="1" step="1" required autoFocus value={supplyAmount} onChange={(event) => setSupplyAmount(event.target.value)} /></label><button className="primary-button">تأكيد التوريد</button></form></div>}
+      {supplyTarget && <div className="supply-backdrop"><form className="supply-dialog" onSubmit={(event) => { event.preventDefault(); const amount = Number(supplyAmount); if (amount < 1) return; adjustStock(supplyTarget, amount); setSupplyTarget(null) }}><button type="button" className="modal-close supply-close" onClick={() => setSupplyTarget(null)} aria-label="إغلاق"><X size={18} /></button><div className="supply-icon"><Truck size={21} /></div><h3>توريد مخزون</h3><p>{supplyTarget.name}</p><label>الكمية المورّدة<input type="number" min="1" step="1" required autoFocus value={supplyAmount} onChange={(event) => setSupplyAmount(event.target.value)} /></label><button className="primary-button">تأكيد التوريد</button></form></div>}
+      {saleTarget && <div className="supply-backdrop"><form className="supply-dialog" onSubmit={async (event) => { event.preventDefault(); await adjustStock(saleTarget, -1, { customer_name: saleCustomerName.trim(), customer_phone: saleCustomerPhone.trim() }); setSaleTarget(null) }}><button type="button" className="modal-close supply-close" onClick={() => setSaleTarget(null)} aria-label="إغلاق"><X size={18} /></button><div className="supply-icon sale-icon"><ShoppingBag size={21} /></div><h3>تسجيل بيع قطعة</h3><p>{saleTarget.name} — الكمية: 1</p><label>اسم العميل (اختياري)<input maxLength="120" value={saleCustomerName} onChange={(event) => setSaleCustomerName(event.target.value)} /></label><label>هاتف العميل (اختياري)<input type="tel" dir="ltr" maxLength="30" value={saleCustomerPhone} onChange={(event) => setSaleCustomerPhone(event.target.value)} /></label><button className="primary-button">تأكيد البيع وخصم قطعة</button></form></div>}
     </div>
   )
 }
