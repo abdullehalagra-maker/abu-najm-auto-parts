@@ -354,3 +354,32 @@ a{color:inherit;text-decoration:none}
 .contact-banner-actions{flex-wrap:wrap}
 @media(max-width:900px){.connection-status{margin-inline:18px}.detail-page,.request-page,.about-page{margin-inline:24px}.detail-copy{padding:25px}}
 @media(max-width:650px){.site-nav{padding:0 9px;min-height:42px;gap:1px}.site-nav button{padding:0 9px;font-size:10px}.connection-status{margin:9px 12px 0;padding:9px;align-items:flex-start;flex-direction:column;gap:8px}.connection-copy{grid-template-columns:8px auto;row-gap:4px}.connection-copy>span:last-of-type{grid-column:2;white-space:normal}.connection-copy small{grid-column:2}.connection-retry{align-self:flex-start}.compact-catalog{padding-top:26px}.advanced-search-grid{grid-template-columns:1fr}.detail-page,.request-page,.about-page{margin-inline:15px;padding:30px 0 40px}.detail-card{grid-template-columns:1fr}.detail-image,.detail-image>img{min-height:260px;max-height:300px}.detail-copy{padding:20px}.detail-copy h1{font-size:23px}.detail-stock{margin:16px 0}.page-intro h1,.about-page .page-intro h1{font-size:29px}.request-form{grid-template-columns:1fr;padding:15px}.request-notes,.request-submit{grid-column:auto}.about-cards{grid-template-columns:1fr}.manager-export-grid{grid-template-columns:1fr}.manager-exports-panel{padding:12px}.manager-export-card{padding:9px}.manager-export-card .primary-button{font-size:9px}.banner-request{padding:7px 9px;font-size:9px}}
+.header-actions{gap:8px}
+.request-entry,.menu-toggle{height:37px;display:inline-flex;align-items:center;justify-content:center;gap:7px;border-radius:6px;padding:0 10px;font-size:11px;font-weight:800;white-space:nowrap}
+.request-entry{border:0;background:var(--gold);color:var(--navy)}
+.request-entry:hover{background:#e4c65f}
+.menu-toggle{border:1px solid rgba(255,255,255,.25);background:rgba(255,255,255,.08);color:#fff}
+.menu-toggle svg{color:var(--gold)}
+.sidebar-backdrop{position:fixed;z-index:50;inset:0;background:rgba(13,19,37,.58);display:flex;justify-content:flex-start;backdrop-filter:blur(2px);animation:fade-in .18s ease-out}
+.sidebar-drawer{width:min(360px,88vw);height:100%;padding:0 20px 20px;background:#fff;box-shadow:0 15px 55px rgba(0,0,0,.2);display:flex;flex-direction:column;animation:drawer-in .22s ease-out}
+.drawer-heading{min-height:83px;display:flex;align-items:center;justify-content:space-between;border-bottom:1px solid #eeefec}
+.drawer-brand{display:flex;align-items:center;gap:10px}
+.drawer-brand .logo-mark{width:43px;height:43px}
+.drawer-brand>span{display:grid;gap:2px}
+.drawer-brand strong{color:var(--navy);font-size:14px}
+.drawer-brand small{color:#858894;font-size:10px}
+.drawer-close{width:34px;height:34px;border:0;border-radius:6px;background:#f1f1ee;color:#626777;display:grid;place-items:center}
+.drawer-links{display:grid;gap:5px;padding:18px 0}
+.drawer-links button{min-height:45px;padding:0 12px;display:flex;align-items:center;gap:11px;border:1px solid transparent;border-radius:6px;background:transparent;color:#626777;text-align:right;font-size:12px}
+.drawer-links button svg{color:#a88b32}
+.drawer-links button:hover,.drawer-links button.active{border-color:#eee5c6;background:#faf7ea;color:var(--navy);font-weight:800}
+.drawer-bottom{margin-top:auto;padding-top:16px;border-top:1px solid #eeefec;display:grid;gap:10px}
+.drawer-request-button{min-height:42px;padding:0 12px;display:flex;align-items:center;gap:8px;border:0;border-radius:6px;background:var(--navy);color:#fff;font-size:11px;font-weight:800}
+.drawer-request-button svg:first-child{color:var(--gold)}
+.drawer-request-button svg:last-child{margin-inline-start:auto}
+.drawer-bottom p{margin:5px 0 0;color:#9698a0;font-size:10px}
+.drawer-bottom>a{display:flex;align-items:center;gap:7px;color:#4f566b;font:600 11px 'DM Sans','Tajawal',sans-serif}
+.drawer-bottom>a svg{color:#a88b32}
+@keyframes fade-in{from{opacity:0}to{opacity:1}}
+@keyframes drawer-in{from{transform:translateX(22px);opacity:.85}to{transform:translateX(0);opacity:1}}
+@media(max-width:650px){.header-actions{order:2;margin-inline-start:auto;margin-right:0;gap:6px}.request-entry,.menu-toggle{width:35px;height:34px;padding:0}.request-entry span,.menu-toggle span{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}.header-actions .currency-toggle{height:34px}.sidebar-drawer{padding:0 16px 16px}.sidebar-backdrop{justify-content:flex-start}}

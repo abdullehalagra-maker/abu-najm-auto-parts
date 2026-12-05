@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react'
 import {
   ArrowDownUp, ArrowLeft, ArrowUpRight, BadgeCheck, Boxes, CarFront, Check, ChevronDown, CircleAlert,
   Clock3, Copy, DoorOpen, Download, FileSpreadsheet, Filter, Gauge, ImagePlus, Info,
-  LogIn, MapPin, MessageCircle, Package, Pencil, Phone, Plus, RefreshCw, Search, Send, Settings2,
+  Home, LogIn, MapPin, Menu, MessageCircle, Package, Pencil, Phone, Plus, RefreshCw, Search, Send, Settings2,
   ShieldCheck, ShoppingBag, SlidersHorizontal, Sparkles, Trash2, TrendingDown, Truck, X, Wrench,
 } from 'lucide-react'
 import { checkSupabaseConnection, isSupabaseConfigured, supabase, supabaseConfigError } from './lib/supabase'
@@ -136,6 +136,7 @@ function App() {
   const [quality, setQuality] = useState('الكل')
   const [availability, setAvailability] = useState('الكل')
   const [adminOpen, setAdminOpen] = useState(false)
+  const [sidebarOpen, setSidebarOpen] = useState(false)
   const [session, setSession] = useState(null)
   const [loginEmail, setLoginEmail] = useState('')
   const [loginPassword, setLoginPassword] = useState('')
@@ -146,6 +147,15 @@ function App() {
     setToast(message)
     window.setTimeout(() => setToast(''), 3200)
   }, [])
+
+  useEffect(() => {
+    if (!sidebarOpen) return undefined
+    const closeOnEscape = (event) => {
+      if (event.key === 'Escape') setSidebarOpen(false)
+    }
+    window.addEventListener('keydown', closeOnEscape)
+    return () => window.removeEventListener('keydown', closeOnEscape)
+  }, [sidebarOpen])
 
   const activateLocalMode = useCallback((reason, restoreSavedData = false) => {
     if (restoreSavedData) {
@@ -252,6 +262,7 @@ function App() {
       const nextRoute = routeFromHash()
       setRoute(nextRoute)
       setAdminOpen(nextRoute.page === 'admin')
+      setSidebarOpen(false)
     }
     window.addEventListener('hashchange', syncRoute)
     return () => window.removeEventListener('hashchange', syncRoute)
@@ -317,6 +328,7 @@ function App() {
     } else {
       window.location.hash = hash
     }
+    setSidebarOpen(false)
     if (page === 'admin') setLoginError('')
     window.scrollTo({ top: 0, behavior: 'smooth' })
   }
@@ -394,20 +406,38 @@ function App() {
             <a href="tel:+967780633339" className="phone-link"><Phone size={15} /><span dir="ltr">780 633 339</span></a>
           </div>
           <div className="header-actions">
+            <button className="request-entry" onClick={() => navigate('request')} aria-label="اطلب قطعة غير متوفرة">
+              <MessageCircle size={16} /><span>اطلب قطعة غير متوفرة</span>
+            </button>
             <button className="currency-toggle" onClick={toggleCurrency} title="تبديل العملة المعروضة">
               <span>{displayCurrency === 'SAR' ? 'ر.س' : 'ر.ي'}</span><ArrowDownUp size={15} /><span>{displayCurrency === 'SAR' ? 'ر.ي' : 'ر.س'}</span>
             </button>
-            <button className="admin-entry" onClick={openAdmin}><LogIn size={16} /><span>دخول الإدارة</span></button>
+            <button className="menu-toggle" onClick={() => setSidebarOpen(true)} aria-label="فتح قائمة التنقل" aria-expanded={sidebarOpen} aria-controls="site-sidebar">
+              <Menu size={19} /><span>القائمة</span>
+            </button>
           </div>
         </div>
       </header>
-      <nav className="site-nav" aria-label="التنقل الرئيسي">
-        <button className={route.page === 'home' ? 'active' : ''} onClick={() => navigate('home')}>الرئيسية</button>
-        <button className={route.page === 'catalog' || route.page === 'part' ? 'active' : ''} onClick={() => navigate('catalog')}>الكتالوج والبحث المتقدم</button>
-        <button className={route.page === 'request' ? 'active' : ''} onClick={() => navigate('request')}>اطلب قطعة غير متوفرة</button>
-        <button className={route.page === 'about' ? 'active' : ''} onClick={() => navigate('about')}>من نحن والضمان والتواصل</button>
-        <button className={route.page === 'admin' ? 'active' : ''} onClick={openAdmin}>لوحة الإدارة</button>
-      </nav>
+      {sidebarOpen && <div className="sidebar-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) setSidebarOpen(false) }}>
+        <aside className="sidebar-drawer" id="site-sidebar" role="dialog" aria-modal="true" aria-label="قائمة التنقل">
+          <div className="drawer-heading">
+            <div className="drawer-brand"><Logo small /><span><strong>أبو نجم الأمين</strong><small>لقطع غيار السيارات</small></span></div>
+            <button className="drawer-close" onClick={() => setSidebarOpen(false)} aria-label="إغلاق القائمة"><X size={20} /></button>
+          </div>
+          <nav className="drawer-links" aria-label="التنقل الرئيسي">
+            <button className={route.page === 'home' ? 'active' : ''} onClick={() => navigate('home')}><Home size={18} /> الرئيسية</button>
+            <button className={route.page === 'catalog' || route.page === 'part' ? 'active' : ''} onClick={() => navigate('catalog')}><Search size={18} /> الكتالوج والبحث المتقدم</button>
+            <button className={route.page === 'about' ? 'active' : ''} onClick={() => navigate('about')}><Info size={18} /> من نحن والضمان والتواصل</button>
+            <button className={route.page === 'admin' ? 'active' : ''} onClick={openAdmin}><ShieldCheck size={18} /> لوحة الإدارة</button>
+          </nav>
+          <div className="drawer-bottom">
+            <button className="drawer-request-button" onClick={() => navigate('request')}><MessageCircle size={17} /> اطلب قطعة غير متوفرة <ArrowLeft size={15} /></button>
+            <p>تواصل معنا مباشرة</p>
+            <a href="tel:+967718008966" dir="ltr"><Phone size={15} /> 718 008 966</a>
+            <a href="tel:+967780633339" dir="ltr"><Phone size={15} /> 780 633 339</a>
+          </div>
+        </aside>
+      </div>}
       <section className={`connection-status ${connectionState}`} role="status" aria-live="polite">
         <div className="connection-copy">
           <span className="connection-indicator" />
