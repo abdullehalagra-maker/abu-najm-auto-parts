@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 360">
+  <rect width="640" height="360" fill="#F2F1EB"/>
+  <circle cx="320" cy="170" r="132" fill="#fff"/>
+  <path d="M276 74h82v30h27v29h-17v127q0 20-20 20h-82q-20 0-20-20V133h-17v-29h27V74z" fill="#D4AF37"/>
+  <path d="M267 164h103v96q0 14-14 14h-75q-14 0-14-14z" fill="#1A2342"/>
+  <path d="M292 207h53" stroke="#F8F6EF" stroke-width="10" stroke-linecap="round"/>
+  <text x="320" y="346" text-anchor="middle" fill="#1A2342" font-family="Arial,sans-serif" font-size="18" font-weight="700">زيوت وفلاتر</text>
+</svg>

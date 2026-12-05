@@ -1,0 +1,14 @@
+{
+  "name": "أبو نجم الأمين - لقطع غيار السيارات",
+  "short_name": "أبو نجم الأمين",
+  "description": "كتالوج قطع غيار السيارات وإدارة المخزون",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#f7f7f5",
+  "theme_color": "#1A2342",
+  "lang": "ar",
+  "dir": "rtl",
+  "icons": [
+    { "src": "/logo.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any maskable" }
+  ]
+}

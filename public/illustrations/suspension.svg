@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 360">
+  <rect width="640" height="360" fill="#F2F1EB"/>
+  <circle cx="320" cy="170" r="132" fill="#fff"/>
+  <rect x="292" y="75" width="56" height="200" rx="18" fill="#1A2342"/>
+  <rect x="306" y="57" width="28" height="48" rx="8" fill="#D4AF37"/>
+  <path d="M320 108c-66 0-66 27 0 27s66 27 0 27-66 27 0 27 66 27 0 27-66 27 0 27 66 27 0 27-66 27 0 27" fill="none" stroke="#D4AF37" stroke-width="12"/>
+  <circle cx="320" cy="291" r="19" fill="#1A2342"/>
+  <text x="320" y="346" text-anchor="middle" fill="#1A2342" font-family="Arial,sans-serif" font-size="18" font-weight="700">عفشة وتعليق</text>
+</svg>

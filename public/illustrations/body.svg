@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 360">
+  <rect width="640" height="360" fill="#F2F1EB"/>
+  <circle cx="320" cy="170" r="132" fill="#fff"/>
+  <path d="m162 218 31-69q9-19 31-22l42-6 44-46q12-12 33-12h63q19 0 31 16l36 48 36 13q16 6 20 22l11 56v34H162z" fill="#1A2342"/>
+  <path d="m270 139 39-41q5-6 16-6h60q10 0 16 8l29 39z" fill="#D4AF37"/>
+  <circle cx="236" cy="254" r="28" fill="#D4AF37"/>
+  <circle cx="420" cy="254" r="28" fill="#D4AF37"/>
+  <text x="320" y="346" text-anchor="middle" fill="#1A2342" font-family="Arial,sans-serif" font-size="18" font-weight="700">قطع بودي وهيكل</text>
+</svg>
